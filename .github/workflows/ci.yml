@@ -24,20 +24,38 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+      - id: checkout
+        uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: rustup target add riscv32imc-unknown-none-elf
+      - name: Cache Cargo dependencies
+        uses: chainguard-actions/Swatinem-rust-cache@b83da835517599f3f42d100dde7195b7edfb9e30 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --message-format=json -- -D warnings > clippy.json
       - run: cargo clippy --target riscv32imc-unknown-none-elf --features esp32 -- -D warnings
-      - uses: cargo-bins/cargo-binstall@851112458b5f28a29e5bc14a690c3f283d9dcc6f # v1.26.2
-      - run: cargo binstall -y cargo-tarpaulin
-      - run: cargo tarpaulin --fail-under 98 --out Xml --out Lcov
-      - uses: chainguard-actions/SonarSource-sonarqube-scan-action@43df256a783c68d883d9e02746cded2bd1e1258b # v8.4.1
+      - id: binstall
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: cargo-bins/cargo-binstall@851112458b5f28a29e5bc14a690c3f283d9dcc6f # v1.26.2
+        with:
+          version: "1.28.0"
+      - id: install_coverage
+        if: ${{ !cancelled() && steps.binstall.outcome == 'success' }}
+        run: cargo binstall -y --locked cargo-tarpaulin@0.37.5
+      - id: coverage
+        if: ${{ !cancelled() && steps.install_coverage.outcome == 'success' }}
+        run: cargo tarpaulin --fail-under 98 --out Xml --out Lcov
+      - id: coverage_report
+        if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' }}
+        run: test -s cobertura.xml
+      - if: ${{ !cancelled() && steps.coverage_report.outcome == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: chainguard-actions/SonarSource-sonarqube-scan-action@43df256a783c68d883d9e02746cded2bd1e1258b # v8.4.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      - name: Explain skipped SonarCloud scan
+        if: ${{ !cancelled() && steps.coverage_report.outcome == 'success' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: echo "::notice::SonarCloud scan skipped because fork pull requests cannot access SONAR_TOKEN."
       - uses: codacy/codacy-coverage-reporter-action@89d6c85cfafaec52c72b6c5e8b2878d33104c699 # v1.3.0
         with:
           project-token: ${{ secrets.CODACY_PROJECT_TOKEN }}
