@@ -1,4 +1,4 @@
-//! WiFi connectivity module using esp-radio 0.17.0
+//! WiFi connectivity module using esp-radio 0.18.0
 //!
 //! Handles WiFi connection using the pure Rust esp-radio crate with embassy-net.
 
@@ -11,8 +11,9 @@ use core::fmt::Write;
 use embassy_executor::Spawner;
 use embassy_net::{Config, Stack, StackResources};
 use esp32_led_matrix::status_indicator::StatusState;
-use esp_radio::wifi::{ClientConfig, ModeConfig, WifiController, WifiDevice, WifiEvent};
-use esp_radio::Controller;
+use esp_radio::wifi::{
+    sta::StationConfig, Config as RadioConfig, ControllerConfig, Interface, WifiController,
+};
 use log::{error, info};
 use static_cell::StaticCell;
 
@@ -35,9 +36,6 @@ pub fn is_wifi_error() -> bool {
     critical_section::with(|cs| WIFI_ERROR.borrow(cs).get())
 }
 
-/// Global radio controller — must outlive `WifiController` and `WifiDevice`.
-static RADIO_CONTROLLER: StaticCell<Controller<'static>> = StaticCell::new();
-
 /// Global WiFi stack resources (sockets, etc.).
 static WIFI_RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
 
@@ -58,29 +56,20 @@ pub fn init_wifi_inline(
     spawner: Spawner,
     wifi: esp_hal::peripherals::WIFI<'static>,
 ) -> &'static Stack<'static> {
-    // Initialize the radio controller (requires RTOS scheduler to be running).
-    let controller: Controller<'static> = esp_radio::init().unwrap();
-    let controller = RADIO_CONTROLLER.init(controller);
-
-    // Create WiFi interface with default hardware config (buffer sizes etc.).
-    let (mut wifi_controller, interfaces) =
-        esp_radio::wifi::new(controller, wifi, esp_radio::wifi::Config::default()).unwrap();
-
-    // Configure station (client) mode with SSID and password.
-    wifi_controller
-        .set_config(&ModeConfig::Client(
-            ClientConfig::default()
-                .with_ssid(alloc::string::String::from(WIFI_SSID))
-                .with_password(alloc::string::String::from(WIFI_PASSWORD)),
-        ))
-        .unwrap();
+    let station_config = RadioConfig::Station(
+        StationConfig::default()
+            .with_ssid(WIFI_SSID)
+            .with_password(alloc::string::String::from(WIFI_PASSWORD)),
+    );
+    let controller_config = ControllerConfig::default().with_initial_config(station_config);
+    let (wifi_controller, interfaces) = esp_radio::wifi::new(wifi, controller_config).unwrap();
 
     // Build the network stack with DHCP (IP address assigned by router).
     let stack_config = Config::dhcpv4(Default::default());
     let stack_resources = WIFI_RESOURCES.init(StackResources::<3>::new());
 
     let (stack, runner) = embassy_net::new(
-        interfaces.sta,
+        interfaces.station,
         stack_config,
         stack_resources,
         1234, // Random seed
@@ -88,8 +77,8 @@ pub fn init_wifi_inline(
 
     // Spawn the network runner task (drives the stack + DHCP socket)
     // and the WiFi connection task (associates and reconnects as needed).
-    spawner.spawn(net_task(runner)).ok();
-    spawner.spawn(wifi_connection_task(wifi_controller)).ok();
+    spawner.spawn(net_task(runner).expect("spawn network runner"));
+    spawner.spawn(wifi_connection_task(wifi_controller).expect("spawn WiFi connection task"));
 
     // Park the stack in a `'static` cell and hand out a reference.
     STACK.init(stack)
@@ -97,7 +86,7 @@ pub fn init_wifi_inline(
 
 /// Network runner task — drives the embassy-net stack (DHCP, ARP, etc.).
 #[embassy_executor::task]
-async fn net_task(mut runner: embassy_net::Runner<'static, WifiDevice<'static>>) {
+async fn net_task(mut runner: embassy_net::Runner<'static, Interface<'static>>) {
     runner.run().await
 }
 
@@ -155,17 +144,15 @@ pub fn get_status(stack: &Stack<'static>) -> StatusState {
 async fn wifi_connection_task(mut controller: WifiController<'static>) {
     info!("WiFi connection task started");
 
-    controller.start_async().await.unwrap();
-
     loop {
         set_wifi_error(false);
         info!("Connecting to SSID: {}", WIFI_SSID);
         match controller.connect_async().await {
-            Ok(()) => {
+            Ok(_) => {
                 info!("WiFi connected!");
                 set_wifi_error(false);
                 // Wait until disconnected before attempting reconnect.
-                controller.wait_for_event(WifiEvent::StaDisconnected).await;
+                controller.wait_for_disconnect_async().await.ok();
                 info!("WiFi disconnected, reconnecting...");
                 set_wifi_error(true);
             }

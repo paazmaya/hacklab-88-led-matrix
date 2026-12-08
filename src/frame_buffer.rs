@@ -149,17 +149,15 @@ impl FrameBuffer {
     /// Returns `true` if any pixel outside of the status indicator pixel at
     /// `(`[`STATUS_PIXEL_X`]`, `[`STATUS_PIXEL_Y`]`)` is non-black.
     pub fn has_content(&self) -> bool {
-        for y in 0..MATRIX_HEIGHT {
-            for x in 0..MATRIX_WIDTH {
-                if x == STATUS_PIXEL_X && y == STATUS_PIXEL_Y {
-                    continue;
-                }
-                if self.pixels[y][x] != [0, 0, 0] {
-                    return true;
-                }
-            }
-        }
-        false
+        self.pixels
+            .iter()
+            .enumerate()
+            .take(MATRIX_HEIGHT)
+            .any(|(y, row)| {
+                row.iter().enumerate().take(MATRIX_WIDTH).any(|(x, pixel)| {
+                    (x != STATUS_PIXEL_X || y != STATUS_PIXEL_Y) && *pixel != [0, 0, 0]
+                })
+            })
     }
 
     /// Compute the maximum safe brightness percentage (`5..=100`) that keeps the

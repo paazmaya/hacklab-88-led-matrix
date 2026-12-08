@@ -58,6 +58,8 @@ pub static DISPLAY_COMMAND: embassy_sync::mutex::Mutex<
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
+    esp_alloc::heap_allocator!(size: 72 * 1024);
+
     // Initialize ESP32 with default clock configuration
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
 
@@ -102,9 +104,7 @@ async fn main(spawner: Spawner) {
     let wifi_stack = wifi::init_wifi_inline(spawner, peripherals.WIFI);
 
     // Spawn the HTTP server task, handing it a reference to the network stack
-    spawner
-        .spawn(http_server::http_server_task(wifi_stack))
-        .ok();
+    spawner.spawn(http_server::http_server_task(wifi_stack).expect("spawn HTTP server"));
 
     info!("=== System Starting ===");
     info!("Connecting to WiFi SSID: {}", WIFI_SSID);
